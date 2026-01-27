@@ -1,0 +1,4 @@
+node_modules
+opencode-openai-codex-auth
+.env
+.session.json
