@@ -1,4 +1,21 @@
-node_modules
-opencode-openai-codex-auth
+# Dependencies
+node_modules/
+
+# Build
+dist/
+build/
+
+# Config & Secrets
 .env
 .session.json
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Legacy
+opencode-openai-codex-auth/

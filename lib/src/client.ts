@@ -1,0 +1,461 @@
+import open from "open";
+import { v4 as uuidv4 } from "uuid";
+import * as fs from "fs";
+import {
+  generateState,
+  generatePKCE,
+  exchangeCodeForToken,
+  refreshAccessToken,
+} from "./auth";
+import { waitForCallback } from "./host";
+import {
+  AUTH_URL,
+  CLIENT_ID,
+  CODEX_API_URL,
+  HEADERS,
+  REDIRECT_URI,
+} from "./constants";
+import {
+  CodexSession,
+  SendMessageOptions,
+  ChatMessage,
+  CodexResponse,
+} from "./types";
+
+export interface CodexClientOptions {
+  initialSession?: CodexSession;
+  storagePath?: string;
+}
+
+export class CodexClient {
+  private session: CodexSession | null = null;
+  private storagePath: string | null = null;
+
+  constructor(options?: CodexClientOptions | CodexSession) {
+    if (options) {
+      if ("accessToken" in options) {
+        // Legacy constructor support
+        this.session = options as CodexSession;
+      } else {
+        this.session = options.initialSession || null;
+        this.storagePath = options.storagePath || null;
+      }
+    }
+
+    // Auto-load if storage path is provided and no session exists
+    if (this.storagePath && !this.session) {
+      this.loadSession();
+    }
+  }
+
+  private loadSession() {
+    if (!this.storagePath) return;
+    try {
+      if (fs.existsSync(this.storagePath)) {
+        const data = fs.readFileSync(this.storagePath, "utf8");
+        this.session = JSON.parse(data);
+      }
+    } catch (e) {
+      // ignore error
+    }
+  }
+
+  private saveSession() {
+    if (!this.storagePath || !this.session) return;
+    try {
+      fs.writeFileSync(this.storagePath, JSON.stringify(this.session, null, 2));
+    } catch (e) {
+      // ignore error
+    }
+  }
+
+  public getSession(): CodexSession | null {
+    return this.session;
+  }
+
+  public async connect(): Promise<CodexSession> {
+    // Check if we have a valid session already
+    if (this.session && Date.now() < this.session.expiresAt) {
+      return this.session;
+    }
+
+    // Try to refresh if expired but exists
+    if (this.session && this.session.refreshToken) {
+      try {
+        await this.refreshSession();
+        return this.session!;
+      } catch {
+        // refresh failed, continue to new auth
+      }
+    }
+
+    const state = generateState();
+    const { verifier, challenge } = await generatePKCE();
+
+    const params = new URLSearchParams({
+      response_type: "code",
+      client_id: CLIENT_ID,
+      redirect_uri: REDIRECT_URI,
+      scope: "openid profile email offline_access",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: state,
+      id_token_add_organizations: "true",
+      codex_cli_simplified_flow: "true",
+      originator: "codex_cli_rs",
+    });
+
+    const authUrl = `${AUTH_URL}?${params.toString()}`;
+
+    // Open browser
+    await open(authUrl);
+
+    // Wait for callback
+    const result = await waitForCallback(state);
+
+    if (!result.code || result.error) {
+      throw new Error(
+        `Authentication failed: ${result.error || "Unknown error"}`,
+      );
+    }
+
+    const tokens = await exchangeCodeForToken(result.code, verifier);
+    if (tokens.type === "failed" || !tokens.access || !tokens.refresh) {
+      throw new Error("Failed to exchange code for tokens");
+    }
+
+    // We need to extract the account ID from the token (JWT)
+    // Simplistic decoding for now, focusing on getting it working
+    const accountId = this.extractAccountId(tokens.access);
+
+    this.session = {
+      accessToken: tokens.access,
+      refreshToken: tokens.refresh,
+      expiresAt: tokens.expires || Date.now() + 3600000,
+      accountId: accountId || "",
+    };
+
+    this.saveSession();
+
+    return this.session;
+  }
+
+  private extractAccountId(token: string): string | null {
+    try {
+      const parts = token.split(".");
+      if (parts.length !== 3) return null;
+      const payload = JSON.parse(
+        Buffer.from(parts[1], "base64").toString("utf-8"),
+      );
+      return (
+        payload?.["https://api.openai.com/auth"]?.chatgpt_account_id || null
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  private async refreshSession(): Promise<void> {
+    if (!this.session) throw new Error("No session to refresh");
+
+    const result = await refreshAccessToken(this.session.refreshToken);
+    if (result.type === "success" && result.access && result.refresh) {
+      this.session.accessToken = result.access;
+      this.session.refreshToken = result.refresh;
+      this.session.expiresAt = result.expires || Date.now() + 3600000;
+      this.saveSession();
+    } else {
+      throw new Error("Session expired and refresh failed");
+    }
+  }
+
+  public async sendMessage(
+    prompt: string,
+    options: SendMessageOptions = {},
+  ): Promise<CodexResponse> {
+    if (!this.session) throw new Error("Not authenticated");
+
+    if (Date.now() >= this.session.expiresAt) {
+      await this.refreshSession();
+    }
+
+    const model = options.model || "gpt-5.2";
+    const conversationId = options.conversationId || uuidv4();
+    const parentMessageId = options.parentMessageId || uuidv4();
+    const messageId = uuidv4();
+
+    const input = [
+      {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: prompt }],
+      },
+    ];
+
+    const body = {
+      model: model,
+      store: false,
+      stream: true,
+      instructions:
+        options.instructions ||
+        "You are a helpful assistant running via the Codex CLI.",
+      input: input,
+      include: ["reasoning.encrypted_content"],
+      text: { verbosity: "medium" },
+      reasoning: { effort: "medium", summary: "auto" },
+    };
+
+    if (options.conversationId) {
+      Object.assign(body, { conversation_id: options.conversationId });
+    }
+
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.session.accessToken}`,
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+      [HEADERS.ORIGINATOR]: "codex_cli_rs",
+      "OpenAI-Beta": "responses=experimental",
+      "chatgpt-account-id": this.session.accountId,
+    };
+
+    if (options.conversationId) {
+      headers["conversation_id"] = options.conversationId;
+    }
+
+    // For this demo, we are going to assume non-streaming response for simplicity
+    // But the API returns SSE. We need to parse it.
+    // Or if we want to support streaming, we'd yield.
+
+    const res = await fetch(CODEX_API_URL, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`API Error ${res.status}: ${txt}`);
+    }
+
+    // Parse SSE response to find the final message content
+    const text = await res.text();
+    const lines = text.split("\n");
+    let fullContent = "";
+    let reasoning = "";
+
+    for (const line of lines) {
+      if (line.startsWith("data: ")) {
+        const dataStr = line.slice(6);
+        if (dataStr === "[DONE]") continue;
+        try {
+          const event = JSON.parse(dataStr);
+
+          // Look for response.done or response.completed event
+          if (
+            event.type === "response.done" ||
+            event.type === "response.completed"
+          ) {
+            const finalResponse = event.response;
+
+            // Extract content and reasoning from output array
+            if (Array.isArray(finalResponse.output)) {
+              for (const item of finalResponse.output) {
+                if (item.type === "message") {
+                  if (item.content && item.content[0]) {
+                    if (item.content[0].text) {
+                      fullContent = item.content[0].text;
+                    } else if (typeof item.content[0] === "string") {
+                      fullContent = item.content[0];
+                    }
+                  }
+                } else if (item.type === "reasoning") {
+                  if (item.summary && item.summary[0] && item.summary[0].text) {
+                    reasoning = item.summary[0].text;
+                  }
+                }
+              }
+            }
+
+            // Fallback logic
+            if (!fullContent && finalResponse.message) {
+              if (finalResponse.message.content?.parts?.[0]) {
+                fullContent = finalResponse.message.content.parts[0];
+              }
+            }
+
+            // If we found the done event, we can stop parsing
+            break;
+          }
+        } catch {
+          // ignore parsing errors for individual lines
+        }
+      }
+    }
+
+    if (!fullContent) {
+      // As a last resort, check for error messages in the stream
+      const errorLine = lines.find((l) => l.includes('"error":'));
+      if (errorLine) {
+        return {
+          content: `Error in response: ${errorLine}`,
+          reasoning: reasoning,
+        };
+      }
+    }
+
+    return {
+      content: fullContent || "<No response text found in stream>",
+      reasoning: reasoning,
+    };
+  }
+
+  public async *sendMessageStream(
+    prompt: string,
+    options: SendMessageOptions = {},
+  ): AsyncGenerator<CodexResponse> {
+    if (!this.session) throw new Error("Not authenticated");
+
+    if (Date.now() >= this.session.expiresAt) {
+      await this.refreshSession();
+    }
+
+    const model = options.model || "gpt-5.2";
+    const conversationId = options.conversationId || uuidv4();
+    const parentMessageId = options.parentMessageId || uuidv4();
+    const messageId = uuidv4();
+
+    const input = [
+      {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: prompt }],
+      },
+    ];
+
+    const body = {
+      model: model,
+      store: false,
+      stream: true,
+      instructions:
+        options.instructions ||
+        "You are a helpful assistant running via the Codex CLI.",
+      input: input,
+      include: ["reasoning.encrypted_content"],
+      text: { verbosity: "medium" },
+      reasoning: { effort: "medium", summary: "auto" },
+    };
+
+    if (options.conversationId) {
+      Object.assign(body, { conversation_id: options.conversationId });
+    }
+
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.session.accessToken}`,
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+      [HEADERS.ORIGINATOR]: "codex_cli_rs",
+      "OpenAI-Beta": "responses=experimental",
+      "chatgpt-account-id": this.session.accountId,
+    };
+
+    if (options.conversationId) {
+      headers["conversation_id"] = options.conversationId;
+    }
+
+    const res = await fetch(CODEX_API_URL, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`API Error ${res.status}: ${txt}`);
+    }
+
+    if (!res.body) throw new Error("Response body is null");
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+
+    let buffer = "";
+    let fullContent = "";
+    let fullReasoning = "";
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          console.log("Stream reader done.");
+          break;
+        }
+
+        console.log("Received chunk size:", value.byteLength);
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+
+        for (const line of lines) {
+          if (line.startsWith("data: ")) {
+            const dataStr = line.slice(6);
+            if (dataStr === "[DONE]") continue;
+            try {
+              const event = JSON.parse(dataStr);
+              // console.log("Stream Event Type:", event.type); // Comment out verbose logs
+
+              // Handle reasoning deltas
+              if (event.type === "response.reasoning_summary_text.delta") {
+                if (event.delta) {
+                  fullReasoning += event.delta;
+                  yield { content: fullContent, reasoning: fullReasoning };
+                }
+              }
+
+              // Handle content deltas
+              if (event.type === "response.output_text.delta") {
+                if (event.delta) {
+                  fullContent += event.delta;
+                  yield { content: fullContent, reasoning: fullReasoning };
+                }
+              }
+
+              if (
+                event.type === "response.done" ||
+                event.type === "response.completed"
+              ) {
+                const finalResponse = event.response;
+                if (Array.isArray(finalResponse.output)) {
+                  for (const item of finalResponse.output) {
+                    if (item.type === "message") {
+                      if (item.content && item.content[0]) {
+                        fullContent =
+                          typeof item.content[0] === "string"
+                            ? item.content[0]
+                            : item.content[0].text || "";
+                      }
+                    } else if (item.type === "reasoning") {
+                      if (item.summary?.[0]?.text)
+                        fullReasoning = item.summary[0].text;
+                    }
+                  }
+                }
+                if (
+                  !fullContent &&
+                  finalResponse.message?.content?.parts?.[0]
+                ) {
+                  fullContent = finalResponse.message.content.parts[0];
+                }
+
+                yield { content: fullContent, reasoning: fullReasoning };
+              }
+            } catch (e) {
+              // ignore
+            }
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+}
