@@ -4,8 +4,8 @@ const messagesDiv = document.getElementById("messages");
 const messageInput = document.getElementById("message-input");
 const sendBtn = document.getElementById("send-btn");
 
-let conversationId = undefined;
-let isAuthenticated = false;
+let chatHistory = [];
+// conversationId logic removed as we are stateless
 
 // Check auth status on load
 checkAuthStatus();
@@ -77,6 +77,12 @@ async function sendMessage() {
   messageInput.disabled = true;
   sendBtn.disabled = true;
 
+  // Add to history
+  chatHistory.push({
+    role: "user",
+    content: [{ type: "input_text", text: text }],
+  });
+
   // Create placeholder messages
   const reasoningDiv = addMessage("Thinking...", "reasoning", true);
   reasoningDiv.style.display = "none"; // hidden initially
@@ -90,11 +96,13 @@ async function sendMessage() {
       <div class="dot"></div>
     </div>`;
 
+  let assistantContent = "";
+
   try {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: text, conversationId }),
+      body: JSON.stringify({ history: chatHistory }),
     });
 
     const reader = res.body.getReader();
@@ -129,6 +137,9 @@ async function sendMessage() {
                 isFirstContent = false;
               }
               assistantDiv.textContent = data.content;
+              // Accumulate full content for history
+              // In this stream, data.content is cumulative from the server's sendMessageStream
+              assistantContent = data.content;
             }
             messagesDiv.scrollTop = messagesDiv.scrollHeight;
           } catch (e) {
@@ -136,6 +147,14 @@ async function sendMessage() {
           }
         }
       }
+    }
+
+    // Append full assistant message to history
+    if (assistantContent) {
+      chatHistory.push({
+        role: "assistant",
+        content: [{ type: "output_text", text: assistantContent }],
+      });
     }
   } catch (e) {
     addMessage("Error sending message: " + e.message, "system");

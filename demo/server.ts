@@ -2,7 +2,7 @@ import express from "express";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 // Import from built package
-import { CodexClient } from "codex-client";
+import { CodexClient, ConversationHistory, InputMessage } from "codex-client";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -41,28 +41,34 @@ app.post("/api/auth/login", async (req, res) => {
 
 app.post("/api/chat", async (req, res) => {
   try {
-    const { message, conversationId } = req.body;
-    if (!message) {
-      return res.status(400).json({ error: "Message is required" });
+    const { history } = req.body;
+    if (!history || !Array.isArray(history)) {
+      return res.status(400).json({ error: "History array is required" });
     }
 
-    console.log(`Sending message: ${message.substring(0, 50)}...`);
+    console.log(`Sending message with history length: ${history.length}`);
 
     // Set headers for SSE
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
 
-    const stream = client.sendMessageStream(message, {
-      conversationId,
-    });
+    // Send headers immediately to establish connection
+    res.flushHeaders();
+
+    // Pass the FULL history received from client directly to the Codex client
+    // The server is now stateless regarding conversation context.
+    const stream = client.sendMessageStream(history);
 
     console.log("Starting stream loop...");
+
     for await (const chunk of stream) {
-      console.log("Yielding chunk:", JSON.stringify(chunk).substring(0, 50));
+      // console.log("Yielding chunk:", JSON.stringify(chunk).substring(0, 50));
       res.write(`data: ${JSON.stringify(chunk)}\n\n`);
     }
     console.log("Stream loop finished.");
+
+    // We no longer append to server-side history or send back conversationId
 
     res.write("data: [DONE]\n\n");
     res.end();

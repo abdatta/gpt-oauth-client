@@ -20,6 +20,9 @@ import {
   SendMessageOptions,
   ChatMessage,
   CodexResponse,
+  ConversationHistory,
+  InputMessage,
+  CodexApiEvent,
 } from "./types";
 
 export interface CodexClientOptions {
@@ -170,7 +173,7 @@ export class CodexClient {
   }
 
   public async sendMessage(
-    prompt: string,
+    promptOrHistory: string | ConversationHistory,
     options: SendMessageOptions = {},
   ): Promise<CodexResponse> {
     if (!this.session) throw new Error("Not authenticated");
@@ -184,13 +187,18 @@ export class CodexClient {
     const parentMessageId = options.parentMessageId || uuidv4();
     const messageId = uuidv4();
 
-    const input = [
-      {
-        type: "message",
-        role: "user",
-        content: [{ type: "input_text", text: prompt }],
-      },
-    ];
+    let input: InputMessage[];
+    if (typeof promptOrHistory === "string") {
+      input = [
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: promptOrHistory }],
+        },
+      ];
+    } else {
+      input = promptOrHistory;
+    }
 
     const body = {
       model: model,
@@ -248,7 +256,7 @@ export class CodexClient {
         const dataStr = line.slice(6);
         if (dataStr === "[DONE]") continue;
         try {
-          const event = JSON.parse(dataStr);
+          const event = JSON.parse(dataStr) as CodexApiEvent;
 
           // Look for response.done or response.completed event
           if (
@@ -261,11 +269,15 @@ export class CodexClient {
             if (Array.isArray(finalResponse.output)) {
               for (const item of finalResponse.output) {
                 if (item.type === "message") {
-                  if (item.content && item.content[0]) {
-                    if (item.content[0].text) {
-                      fullContent = item.content[0].text;
-                    } else if (typeof item.content[0] === "string") {
-                      fullContent = item.content[0];
+                  const contentItem = item.content[0];
+                  if (contentItem) {
+                    if (typeof contentItem === "string") {
+                      fullContent = contentItem;
+                    } else if (
+                      contentItem.type === "text" ||
+                      contentItem.type === "output_text"
+                    ) {
+                      fullContent = contentItem.text;
                     }
                   }
                 } else if (item.type === "reasoning") {
@@ -310,7 +322,7 @@ export class CodexClient {
   }
 
   public async *sendMessageStream(
-    prompt: string,
+    promptOrHistory: string | ConversationHistory,
     options: SendMessageOptions = {},
   ): AsyncGenerator<CodexResponse> {
     if (!this.session) throw new Error("Not authenticated");
@@ -324,13 +336,18 @@ export class CodexClient {
     const parentMessageId = options.parentMessageId || uuidv4();
     const messageId = uuidv4();
 
-    const input = [
-      {
-        type: "message",
-        role: "user",
-        content: [{ type: "input_text", text: prompt }],
-      },
-    ];
+    let input: InputMessage[];
+    if (typeof promptOrHistory === "string") {
+      input = [
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: promptOrHistory }],
+        },
+      ];
+    } else {
+      input = promptOrHistory;
+    }
 
     const body = {
       model: model,
@@ -390,7 +407,6 @@ export class CodexClient {
           break;
         }
 
-        console.log("Received chunk size:", value.byteLength);
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n");
         buffer = lines.pop() || "";
@@ -400,7 +416,7 @@ export class CodexClient {
             const dataStr = line.slice(6);
             if (dataStr === "[DONE]") continue;
             try {
-              const event = JSON.parse(dataStr);
+              const event = JSON.parse(dataStr) as CodexApiEvent;
               // console.log("Stream Event Type:", event.type); // Comment out verbose logs
 
               // Handle reasoning deltas
