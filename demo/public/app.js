@@ -21,13 +21,13 @@ loginBtn.addEventListener("click", async () => {
     } else {
       alert("Login failed: " + (data.error || "Unknown error"));
       loginBtn.disabled = false;
-      loginBtn.textContent = "Connect to Codex";
+      loginBtn.textContent = "Connect to GPT OAuth";
     }
   } catch (e) {
     console.error(e);
     alert("Login failed");
     loginBtn.disabled = false;
-    loginBtn.textContent = "Connect to Codex";
+    loginBtn.textContent = "Connect to GPT OAuth";
   }
 });
 

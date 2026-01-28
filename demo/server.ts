@@ -2,7 +2,11 @@ import express from "express";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 // Import from built package
-import { CodexClient, ConversationHistory, InputMessage } from "codex-client";
+import {
+  GPTOAuthClient,
+  ConversationHistory,
+  InputMessage,
+} from "gpt-oauth-client";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -14,8 +18,8 @@ const port = process.env.PORT || 3337;
 app.use(express.json());
 app.use(express.static(join(__dirname, "public")));
 
-// Initialize Codex Client with persistence
-const client = new CodexClient({
+// Initialize GPT OAuth Client with persistence
+const client = new GPTOAuthClient({
   storagePath: join(__dirname, ".session.json"),
 });
 
@@ -56,7 +60,7 @@ app.post("/api/chat", async (req, res) => {
     // Send headers immediately to establish connection
     res.flushHeaders();
 
-    // Pass the FULL history received from client directly to the Codex client
+    // Pass the FULL history received from client directly to the client
     // The server is now stateless regarding conversation context.
     const stream = client.sendMessageStream(history);
 

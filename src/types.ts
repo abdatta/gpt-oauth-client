@@ -12,7 +12,7 @@ export interface JWTPayload {
   [key: string]: unknown;
 }
 
-export interface CodexSession {
+export interface GPTOAuthSession {
   accessToken: string;
   refreshToken: string;
   expiresAt: number;
@@ -60,21 +60,21 @@ export interface InputMessage {
 export type ConversationHistory = InputMessage[];
 
 // API Response Types
-export interface CodexResponse {
+export interface GPTOAuthResponse {
   content: string;
   reasoning?: string;
-  fullResponse?: CodexApiEvent;
+  fullResponse?: GPTOAuthApiEvent;
 }
 
-export type CodexApiEvent =
-  | CodexApiEventResponseDone
-  | CodexApiEventResponseOutputDelta
-  | CodexApiEventResponseReasoningDelta;
+export type GPTOAuthApiEvent =
+  | GPTOAuthApiEventResponseDone
+  | GPTOAuthApiEventResponseOutputDelta
+  | GPTOAuthApiEventResponseReasoningDelta;
 
-export interface CodexApiEventResponseDone {
+export interface GPTOAuthApiEventResponseDone {
   type: "response.done" | "response.completed";
   response: {
-    output: CodexApiOutputItem[];
+    output: GPTOAuthApiOutputItem[];
     message?: {
       content: {
         parts: string[];
@@ -83,26 +83,26 @@ export interface CodexApiEventResponseDone {
   };
 }
 
-export interface CodexApiEventResponseOutputDelta {
+export interface GPTOAuthApiEventResponseOutputDelta {
   type: "response.output_text.delta";
   delta: string;
 }
 
-export interface CodexApiEventResponseReasoningDelta {
+export interface GPTOAuthApiEventResponseReasoningDelta {
   type: "response.reasoning_summary_text.delta";
   delta: string;
 }
 
-export type CodexApiOutputItem =
-  | CodexApiOutputMessage
-  | CodexApiOutputReasoning;
+export type GPTOAuthApiOutputItem =
+  | GPTOAuthApiOutputMessage
+  | GPTOAuthApiOutputReasoning;
 
-export interface CodexApiOutputMessage {
+export interface GPTOAuthApiOutputMessage {
   type: "message";
   content: Array<{ type: "text" | "output_text"; text: string } | string>;
 }
 
-export interface CodexApiOutputReasoning {
+export interface GPTOAuthApiOutputReasoning {
   type: "reasoning";
   summary: Array<{ type: "text"; text: string }>;
 }

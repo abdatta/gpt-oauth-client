@@ -1,6 +1,10 @@
-# Codex Client Library
+# GPT OAuth Client Library
 
-A TypeScript client for interacting with the OpenAI Codex (ChatGPT Plus/Pro) API via a local authenticated session.
+A TypeScript client for interacting with the GPT APIs using OAuth (ChatGPT Plus/Pro).
+
+> ⚠️ **Strictly for Personal Local Development Only**
+>
+> This library is intended solely for personal tools and local development. It relies on your personal ChatGPT session credentials. Internally, this library utilizes the **Codex** APIs to manage authentication and messaging.
 
 ## Features
 
@@ -17,7 +21,7 @@ This library is designed to be used as a local dependency or part of a monorepo.
 // package.json
 {
   "dependencies": {
-    "codex-client": "file:../lib"
+    "gpt-oauth-client": "file:../lib"
   }
 }
 ```
@@ -27,10 +31,10 @@ This library is designed to be used as a local dependency or part of a monorepo.
 ### Initialization
 
 ```typescript
-import { CodexClient } from "codex-client";
+import { GPTOAuthClient } from "gpt-oauth-client";
 
 // Initialize with a path to store the session
-const client = new CodexClient({
+const client = new GPTOAuthClient({
   storagePath: "./.session.json",
 });
 ```
@@ -110,22 +114,22 @@ await client.sendMessage("Optimize this code", {
 
 ## API Reference
 
-### `CodexClient`
+### `GPTOAuthClient`
 
-#### `constructor(options: CodexClientOptions)`
+#### `constructor(options: GPTOAuthClientOptions)`
 
 - `options.storagePath`: Path to a JSON file where session data will be persisted.
 - `options.initialSession`: Optional session object to start with.
 
-#### `async connect(): Promise<CodexSession>`
+#### `async connect(): Promise<GPTOAuthSession>`
 
 Initiates the login flow. If a valid session is loaded from storage, it returns immediately. If the token is expired, it attempts to refresh it. If no session exists, it opens the system browser for authentication.
 
-#### `async sendMessage(promptOrHistory: string | ConversationHistory, options?: SendMessageOptions): Promise<CodexResponse>`
+#### `async sendMessage(promptOrHistory: string | ConversationHistory, options?: SendMessageOptions): Promise<GPTOAuthResponse>`
 
 Sends a message and awaits the full response. Accepts either a string prompt or a full conversation history array.
 
-#### `async *sendMessageStream(promptOrHistory: string | ConversationHistory, options?: SendMessageOptions): AsyncGenerator<CodexResponse>`
+#### `async *sendMessageStream(promptOrHistory: string | ConversationHistory, options?: SendMessageOptions): AsyncGenerator<GPTOAuthResponse>`
 
 Sends a message and yields partial results as they stream in from the API. Accepts either a string prompt or a full conversation history array.
 
@@ -155,13 +159,13 @@ interface OutputTextContent {
 }
 ```
 
-#### `CodexResponse`
+#### `GPTOAuthResponse`
 
 ```typescript
-interface CodexResponse {
+interface GPTOAuthResponse {
   content: string; // The actual response text
   reasoning?: string; // The "thought process" content (if available)
-  fullResponse?: CodexApiEvent; // Raw response object
+  fullResponse?: GPTOAuthApiEvent; // Raw response object
 }
 ```
 

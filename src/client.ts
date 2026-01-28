@@ -16,29 +16,29 @@ import {
   REDIRECT_URI,
 } from "./constants";
 import {
-  CodexSession,
+  GPTOAuthSession,
   SendMessageOptions,
   ChatMessage,
-  CodexResponse,
+  GPTOAuthResponse,
   ConversationHistory,
   InputMessage,
-  CodexApiEvent,
+  GPTOAuthApiEvent,
 } from "./types";
 
-export interface CodexClientOptions {
-  initialSession?: CodexSession;
+export interface GPTOAuthClientOptions {
+  initialSession?: GPTOAuthSession;
   storagePath?: string;
 }
 
-export class CodexClient {
-  private session: CodexSession | null = null;
+export class GPTOAuthClient {
+  private session: GPTOAuthSession | null = null;
   private storagePath: string | null = null;
 
-  constructor(options?: CodexClientOptions | CodexSession) {
+  constructor(options?: GPTOAuthClientOptions | GPTOAuthSession) {
     if (options) {
       if ("accessToken" in options) {
         // Legacy constructor support
-        this.session = options as CodexSession;
+        this.session = options as GPTOAuthSession;
       } else {
         this.session = options.initialSession || null;
         this.storagePath = options.storagePath || null;
@@ -72,11 +72,11 @@ export class CodexClient {
     }
   }
 
-  public getSession(): CodexSession | null {
+  public getSession(): GPTOAuthSession | null {
     return this.session;
   }
 
-  public async connect(): Promise<CodexSession> {
+  public async connect(): Promise<GPTOAuthSession> {
     // Check if we have a valid session already
     if (this.session && Date.now() < this.session.expiresAt) {
       return this.session;
@@ -175,7 +175,7 @@ export class CodexClient {
   public async sendMessage(
     promptOrHistory: string | ConversationHistory,
     options: SendMessageOptions = {},
-  ): Promise<CodexResponse> {
+  ): Promise<GPTOAuthResponse> {
     if (!this.session) throw new Error("Not authenticated");
 
     if (Date.now() >= this.session.expiresAt) {
@@ -256,7 +256,7 @@ export class CodexClient {
         const dataStr = line.slice(6);
         if (dataStr === "[DONE]") continue;
         try {
-          const event = JSON.parse(dataStr) as CodexApiEvent;
+          const event = JSON.parse(dataStr) as GPTOAuthApiEvent;
 
           // Look for response.done or response.completed event
           if (
@@ -324,7 +324,7 @@ export class CodexClient {
   public async *sendMessageStream(
     promptOrHistory: string | ConversationHistory,
     options: SendMessageOptions = {},
-  ): AsyncGenerator<CodexResponse> {
+  ): AsyncGenerator<GPTOAuthResponse> {
     if (!this.session) throw new Error("Not authenticated");
 
     if (Date.now() >= this.session.expiresAt) {
@@ -416,7 +416,7 @@ export class CodexClient {
             const dataStr = line.slice(6);
             if (dataStr === "[DONE]") continue;
             try {
-              const event = JSON.parse(dataStr) as CodexApiEvent;
+              const event = JSON.parse(dataStr) as GPTOAuthApiEvent;
               // console.log("Stream Event Type:", event.type); // Comment out verbose logs
 
               // Handle reasoning deltas
