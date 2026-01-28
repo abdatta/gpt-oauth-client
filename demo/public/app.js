@@ -129,14 +129,16 @@ async function sendMessage() {
 
             if (data.reasoning) {
               reasoningDiv.style.display = "block";
-              reasoningDiv.textContent = "Thinking:\n" + data.reasoning;
+              reasoningDiv.innerHTML = marked.parse(
+                "Thinking:\n" + data.reasoning,
+              );
             }
             if (data.content) {
               if (isFirstContent) {
                 assistantDiv.innerHTML = ""; // Clear typing indicator
                 isFirstContent = false;
               }
-              assistantDiv.textContent = data.content;
+              assistantDiv.innerHTML = marked.parse(data.content);
               // Accumulate full content for history
               // In this stream, data.content is cumulative from the server's sendMessageStream
               assistantContent = data.content;
@@ -168,7 +170,21 @@ async function sendMessage() {
 function addMessage(text, role, returnElement = false) {
   const div = document.createElement("div");
   div.className = `message ${role}`;
-  div.textContent = text;
+  // Use marked to parse markdown for assistant messages, or if text contains markdown-like characters
+  // For safety/simplicity in this demo, we'll parse everything but user input should ideally be sanitized if we were doing this more broadly.
+  // However, usually user input is just text. Let's strictly parse assistant messages as markdown,
+  // and maybe user messages too but we must be careful about XSS.
+  // For this demo, we trust the local user and the LLM.
+
+  // Note: marked() returns a promise in async mode, but synchronous by default if not configured otherwise?
+  // marked.parse() is synchronous by default in recent versions.
+
+  if (role === "assistant" || role === "system" || role === "reasoning") {
+    div.innerHTML = marked.parse(text);
+  } else {
+    div.textContent = text;
+  }
+
   messagesDiv.appendChild(div);
   messagesDiv.scrollTop = messagesDiv.scrollHeight;
   if (returnElement) return div;
