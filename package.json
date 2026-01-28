@@ -5,13 +5,16 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
-    "build": "tsc"
+    "build": "tsc",
+    "prepare": "npm run build",
+    "dev": "concurrently \"npm run build -- --watch\" \"cd demo && npm install && npm run dev\""
   },
   "license": "ISC",
   "devDependencies": {
     "@types/node": "^25.0.10",
     "@types/open": "^6.1.0",
     "@types/uuid": "^10.0.0",
+    "concurrently": "^9.2.1",
     "typescript": "^5.9.3"
   },
   "dependencies": {
