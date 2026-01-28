@@ -48,6 +48,11 @@ async function checkAuthStatus() {
       statusDot.className = "status-dot connected";
       authStatus.textContent = "Connected";
 
+      const systemMsg = messagesDiv.querySelector(".message.system");
+      if (systemMsg) {
+        systemMsg.textContent = "Connected! You can start chatting now.";
+      }
+
       location.hash = ""; // Clear any auth fragments if present
       loginBtn.classList.add("hidden");
       messageInput.disabled = false;
