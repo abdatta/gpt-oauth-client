@@ -26,9 +26,10 @@ const client = new GPTOAuthClient({
 // API Routes
 app.get("/api/auth/status", (req, res) => {
   const session = client.getSession();
+  const authenticated = client.isAuthenticated();
   res.json({
-    authenticated: !!session,
-    accountId: session?.accountId,
+    authenticated,
+    accountId: authenticated ? session?.accountId : undefined,
   });
 });
 
@@ -43,12 +44,39 @@ app.post("/api/auth/login", async (req, res) => {
   }
 });
 
+app.get("/api/models", async (req, res) => {
+  try {
+    if (!client.isAuthenticated()) {
+      return res.status(401).json({ error: "Authentication required" });
+    }
+
+    const models = await client.listModels();
+    res.json({ models, defaultModel: models[0].slug });
+  } catch (error: any) {
+    console.error("Models error:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 app.post("/api/chat", async (req, res) => {
   try {
-    const { history } = req.body;
+    if (!client.isAuthenticated()) {
+      return res.status(401).json({
+        error: "Your session has expired. Please reconnect to continue.",
+      });
+    }
+
+    const { history, model } = req.body;
     if (!history || !Array.isArray(history)) {
       return res.status(400).json({ error: "History array is required" });
     }
+
+    // Refresh the account allowlist before each chat. If a previously selected
+    // model was retired, transparently move to the new preferred model.
+    const models = await client.listModels(true);
+    const selectedModel = models.some((item) => item.slug === model)
+      ? model
+      : models[0].slug;
 
     console.log(`Sending message with history length: ${history.length}`);
 
@@ -62,7 +90,7 @@ app.post("/api/chat", async (req, res) => {
 
     // Pass the FULL history received from client directly to the client
     // The server is now stateless regarding conversation context.
-    const stream = client.sendMessageStream(history);
+    const stream = client.sendMessageStream(history, { model: selectedModel });
 
     console.log("Starting stream loop...");
 

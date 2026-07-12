@@ -3,8 +3,11 @@ const loginBtn = document.getElementById("login-btn");
 const messagesDiv = document.getElementById("messages");
 const messageInput = document.getElementById("message-input");
 const sendBtn = document.getElementById("send-btn");
+const modelSelect = document.getElementById("model-select");
 
 let chatHistory = [];
+let isAuthenticated = false;
+let hasModels = false;
 // conversationId logic removed as we are stateless
 
 // Check auth status on load
@@ -55,9 +58,21 @@ async function checkAuthStatus() {
 
       location.hash = ""; // Clear any auth fragments if present
       loginBtn.classList.add("hidden");
-      messageInput.disabled = false;
-      sendBtn.disabled = false;
+      try {
+        await loadModels();
+        messageInput.disabled = false;
+        sendBtn.disabled = false;
+      } catch (error) {
+        console.error("Failed to load models", error);
+        hasModels = false;
+        modelSelect.innerHTML = "<option>Models unavailable</option>";
+        modelSelect.disabled = true;
+        messageInput.disabled = true;
+        sendBtn.disabled = true;
+        if (systemMsg) systemMsg.textContent = error.message;
+      }
     } else {
+      hasModels = false;
       statusDot.className = "status-dot disconnected";
       authStatus.textContent = "Not connected";
 
@@ -65,12 +80,47 @@ async function checkAuthStatus() {
       loginBtn.textContent = "Connect"; // Simpler text
       messageInput.disabled = true;
       sendBtn.disabled = true;
+      modelSelect.disabled = true;
     }
   } catch (e) {
     console.error("Failed to check auth status", e);
+    isAuthenticated = false;
+    hasModels = false;
     statusDot.className = "status-dot disconnected";
     authStatus.textContent = "Error";
+    messageInput.disabled = true;
+    sendBtn.disabled = true;
   }
+}
+
+async function loadModels() {
+  const currentModel = modelSelect.value;
+  const res = await fetch("/api/models");
+  const data = await res.json();
+
+  if (!res.ok) {
+    throw new Error(data.error || `Unable to load models (${res.status})`);
+  }
+  if (!Array.isArray(data.models) || data.models.length === 0) {
+    throw new Error("No supported models are available for this account.");
+  }
+
+  modelSelect.replaceChildren(
+    ...data.models.map((model) => {
+      const option = document.createElement("option");
+      option.value = model.slug;
+      option.textContent = model.displayName;
+      if (model.description) option.title = model.description;
+      return option;
+    }),
+  );
+
+  const stillAvailable = data.models.some(
+    (model) => model.slug === currentModel,
+  );
+  modelSelect.value = stillAvailable ? currentModel : data.defaultModel;
+  modelSelect.disabled = false;
+  hasModels = true;
 }
 
 async function sendMessage() {
@@ -107,8 +157,24 @@ async function sendMessage() {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ history: chatHistory }),
+      body: JSON.stringify({
+        history: chatHistory,
+        model: modelSelect.value,
+      }),
     });
+
+    if (!res.ok) {
+      let message = `Request failed (${res.status})`;
+      try {
+        const data = await res.json();
+        if (data.error) message = data.error;
+      } catch {
+        // Keep the status-based fallback when the response is not JSON.
+      }
+      throw new Error(message);
+    }
+
+    if (!res.body) throw new Error("The server returned an empty response.");
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -128,47 +194,58 @@ async function sendMessage() {
           const dataStr = line.slice(6);
           if (dataStr === "[DONE]") break;
 
+          let data;
           try {
-            const data = JSON.parse(dataStr);
-            if (data.error) throw new Error(data.error);
-
-            if (data.reasoning) {
-              reasoningDiv.style.display = "block";
-              reasoningDiv.innerHTML = marked.parse(
-                "Thinking:\n" + data.reasoning,
-              );
-            }
-            if (data.content) {
-              if (isFirstContent) {
-                assistantDiv.innerHTML = ""; // Clear typing indicator
-                isFirstContent = false;
-              }
-              assistantDiv.innerHTML = marked.parse(data.content);
-              // Accumulate full content for history
-              // In this stream, data.content is cumulative from the server's sendMessageStream
-              assistantContent = data.content;
-            }
-            messagesDiv.scrollTop = messagesDiv.scrollHeight;
-          } catch (e) {
-            // ignore
+            data = JSON.parse(dataStr);
+          } catch {
+            // Ignore malformed/incomplete SSE records, not server errors.
+            continue;
           }
+
+          if (data.error) throw new Error(data.error);
+
+          if (data.reasoning) {
+            reasoningDiv.style.display = "block";
+            reasoningDiv.innerHTML = marked.parse(
+              "Thinking:\n" + data.reasoning,
+            );
+          }
+          if (data.content) {
+            if (isFirstContent) {
+              assistantDiv.innerHTML = ""; // Clear typing indicator
+              isFirstContent = false;
+            }
+            assistantDiv.innerHTML = marked.parse(data.content);
+            // The server sends cumulative content for each stream update.
+            assistantContent = data.content;
+          }
+          messagesDiv.scrollTop = messagesDiv.scrollHeight;
         }
       }
     }
 
-    // Append full assistant message to history
-    if (assistantContent) {
-      chatHistory.push({
-        role: "assistant",
-        content: [{ type: "output_text", text: assistantContent }],
-      });
+    if (!assistantContent) {
+      throw new Error("The response stream ended without a message.");
     }
+
+    // Append full assistant message to history
+    chatHistory.push({
+      role: "assistant",
+      content: [{ type: "output_text", text: assistantContent }],
+    });
+
+    if (reasoningDiv.style.display === "none") reasoningDiv.remove();
   } catch (e) {
-    addMessage("Error sending message: " + e.message, "system");
+    reasoningDiv.remove();
+    assistantDiv.className = "message system error";
+    assistantDiv.textContent = "Error sending message: " + e.message;
+    await checkAuthStatus();
   } finally {
-    messageInput.disabled = false;
-    sendBtn.disabled = false;
-    messageInput.focus();
+    const canChat = isAuthenticated && hasModels;
+    messageInput.disabled = !canChat;
+    sendBtn.disabled = !canChat;
+    modelSelect.disabled = !canChat;
+    if (canChat) messageInput.focus();
   }
 }
 

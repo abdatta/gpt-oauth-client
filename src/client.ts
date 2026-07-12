@@ -12,7 +12,9 @@ import {
   AUTH_URL,
   CLIENT_ID,
   CODEX_API_URL,
+  CODEX_MODELS_URL,
   HEADERS,
+  MODEL_DISCOVERY_CLIENT_VERSION,
   REDIRECT_URI,
 } from "./constants";
 import {
@@ -23,6 +25,7 @@ import {
   ConversationHistory,
   InputMessage,
   GPTOAuthApiEvent,
+  GPTOAuthModel,
 } from "./types";
 
 export interface GPTOAuthClientOptions {
@@ -33,6 +36,8 @@ export interface GPTOAuthClientOptions {
 export class GPTOAuthClient {
   private session: GPTOAuthSession | null = null;
   private storagePath: string | null = null;
+  private modelCache: GPTOAuthModel[] = [];
+  private modelCacheExpiresAt = 0;
 
   constructor(options?: GPTOAuthClientOptions | GPTOAuthSession) {
     if (options) {
@@ -74,6 +79,102 @@ export class GPTOAuthClient {
 
   public getSession(): GPTOAuthSession | null {
     return this.session;
+  }
+
+  /**
+   * Returns whether the current access token can be used without refreshing.
+   * A persisted session may still exist after its token expires, so callers
+   * should use this instead of treating getSession() as an authentication check.
+   */
+  public isAuthenticated(): boolean {
+    return this.session !== null && Date.now() < this.session.expiresAt;
+  }
+
+  /**
+   * Returns the models currently enabled for this ChatGPT account. The API's
+   * priority order is preserved, so the first item is the preferred default.
+   */
+  public async listModels(forceRefresh = false): Promise<GPTOAuthModel[]> {
+    if (!this.session) throw new Error("Not authenticated");
+
+    if (Date.now() >= this.session.expiresAt) {
+      await this.refreshSession();
+    }
+
+    if (
+      !forceRefresh &&
+      this.modelCache.length > 0 &&
+      Date.now() < this.modelCacheExpiresAt
+    ) {
+      return [...this.modelCache];
+    }
+
+    const url = new URL(CODEX_MODELS_URL);
+    url.searchParams.set("client_version", MODEL_DISCOVERY_CLIENT_VERSION);
+
+    try {
+      const res = await fetch(url, {
+        headers: {
+          Authorization: `Bearer ${this.session.accessToken}`,
+          Accept: "application/json",
+          [HEADERS.ORIGINATOR]: "codex_cli_rs",
+          "OpenAI-Beta": "responses=experimental",
+          "chatgpt-account-id": this.session.accountId,
+        },
+      });
+
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`Models API Error ${res.status}: ${text}`);
+      }
+
+      const payload = (await res.json()) as {
+        models?: Array<{
+          slug?: string;
+          display_name?: string;
+          description?: string;
+          priority?: number;
+          visibility?: string;
+          supported_in_api?: boolean;
+        }>;
+      };
+
+      const models = (payload.models || [])
+        .filter(
+          (model) =>
+            !!model.slug &&
+            model.visibility !== "hide" &&
+            model.supported_in_api !== false,
+        )
+        .map((model) => ({
+          slug: model.slug!,
+          displayName: model.display_name || model.slug!,
+          description: model.description,
+          priority: model.priority ?? Number.MAX_SAFE_INTEGER,
+        }))
+        .sort(
+          (a, b) =>
+            a.priority - b.priority || a.displayName.localeCompare(b.displayName),
+        );
+
+      if (models.length === 0) {
+        throw new Error("The account has no supported Codex models");
+      }
+
+      this.modelCache = models;
+      this.modelCacheExpiresAt = Date.now() + 5 * 60 * 1000;
+      return [...models];
+    } catch (error) {
+      // A brief discovery outage should not interrupt a model that was already
+      // confirmed for this account during the current process lifetime.
+      if (this.modelCache.length > 0) return [...this.modelCache];
+      throw error;
+    }
+  }
+
+  public async getDefaultModel(forceRefresh = false): Promise<string> {
+    const models = await this.listModels(forceRefresh);
+    return models[0].slug;
   }
 
   public async connect(): Promise<GPTOAuthSession> {
@@ -182,7 +283,7 @@ export class GPTOAuthClient {
       await this.refreshSession();
     }
 
-    const model = options.model || "gpt-5.2";
+    const model = options.model || (await this.getDefaultModel());
     const conversationId = options.conversationId || uuidv4();
     const parentMessageId = options.parentMessageId || uuidv4();
     const messageId = uuidv4();
@@ -250,6 +351,8 @@ export class GPTOAuthClient {
     const lines = text.split("\n");
     let fullContent = "";
     let reasoning = "";
+    let responseError = "";
+    let usage: GPTOAuthResponse["usage"];
 
     for (const line of lines) {
       if (line.startsWith("data: ")) {
@@ -258,6 +361,25 @@ export class GPTOAuthClient {
         try {
           const event = JSON.parse(dataStr) as GPTOAuthApiEvent;
 
+          if (event.type === "response.output_text.delta" && event.delta) {
+            fullContent += event.delta;
+            continue;
+          }
+
+          const rawEvent = event as unknown as {
+            type: string;
+            error?: string | { message?: string };
+            response?: { error?: string | { message?: string } };
+          };
+          if (rawEvent.type === "error" || rawEvent.type === "response.failed") {
+            const error = rawEvent.error || rawEvent.response?.error;
+            responseError =
+              typeof error === "string"
+                ? error
+                : error?.message || "The response failed";
+            continue;
+          }
+
           // Look for response.done or response.completed event
           if (
             event.type === "response.done" ||
@@ -265,21 +387,21 @@ export class GPTOAuthClient {
           ) {
             const finalResponse = event.response;
 
+            // Surface token usage when the completed event reports it.
+            if (finalResponse.usage) {
+              usage = finalResponse.usage;
+            }
+
             // Extract content and reasoning from output array
             if (Array.isArray(finalResponse.output)) {
               for (const item of finalResponse.output) {
                 if (item.type === "message") {
-                  const contentItem = item.content[0];
-                  if (contentItem) {
-                    if (typeof contentItem === "string") {
-                      fullContent = contentItem;
-                    } else if (
-                      contentItem.type === "text" ||
-                      contentItem.type === "output_text"
-                    ) {
-                      fullContent = contentItem.text;
-                    }
-                  }
+                  const messageContent = item.content
+                    .map((contentItem) =>
+                      typeof contentItem === "string" ? contentItem : contentItem.text,
+                    )
+                    .join("");
+                  if (messageContent) fullContent = messageContent;
                 } else if (item.type === "reasoning") {
                   if (item.summary && item.summary[0] && item.summary[0].text) {
                     reasoning = item.summary[0].text;
@@ -305,12 +427,11 @@ export class GPTOAuthClient {
     }
 
     if (!fullContent) {
-      // As a last resort, check for error messages in the stream
-      const errorLine = lines.find((l) => l.includes('"error":'));
-      if (errorLine) {
+      if (responseError) {
         return {
-          content: `Error in response: ${errorLine}`,
+          content: `Error in response: ${responseError}`,
           reasoning: reasoning,
+          usage,
         };
       }
     }
@@ -318,6 +439,7 @@ export class GPTOAuthClient {
     return {
       content: fullContent || "<No response text found in stream>",
       reasoning: reasoning,
+      usage,
     };
   }
 
@@ -331,7 +453,7 @@ export class GPTOAuthClient {
       await this.refreshSession();
     }
 
-    const model = options.model || "gpt-5.2";
+    const model = options.model || (await this.getDefaultModel());
     const conversationId = options.conversationId || uuidv4();
     const parentMessageId = options.parentMessageId || uuidv4();
     const messageId = uuidv4();
@@ -398,6 +520,7 @@ export class GPTOAuthClient {
     let buffer = "";
     let fullContent = "";
     let fullReasoning = "";
+    let usage: GPTOAuthResponse["usage"];
 
     try {
       while (true) {
@@ -440,14 +563,18 @@ export class GPTOAuthClient {
                 event.type === "response.completed"
               ) {
                 const finalResponse = event.response;
+                if (finalResponse.usage) {
+                  usage = finalResponse.usage;
+                }
                 if (Array.isArray(finalResponse.output)) {
                   for (const item of finalResponse.output) {
                     if (item.type === "message") {
                       if (item.content && item.content[0]) {
-                        fullContent =
+                        const messageContent =
                           typeof item.content[0] === "string"
                             ? item.content[0]
                             : item.content[0].text || "";
+                        if (messageContent) fullContent = messageContent;
                       }
                     } else if (item.type === "reasoning") {
                       if (item.summary?.[0]?.text)
@@ -462,7 +589,7 @@ export class GPTOAuthClient {
                   fullContent = finalResponse.message.content.parts[0];
                 }
 
-                yield { content: fullContent, reasoning: fullReasoning };
+                yield { content: fullContent, reasoning: fullReasoning, usage };
               }
             } catch (e) {
               // ignore

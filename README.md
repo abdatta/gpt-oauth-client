@@ -107,7 +107,7 @@ You can customize the model and instructions when sending a message:
 
 ```typescript
 await client.sendMessage("Optimize this code", {
-  model: "gpt-5.2", // Default
+  model: "gpt-5.6-terra", // Optional; omit to use the account's latest model
   instructions: "You are a helpful assistant.",
 });
 ```
@@ -124,6 +124,14 @@ await client.sendMessage("Optimize this code", {
 #### `async connect(): Promise<GPTOAuthSession>`
 
 Initiates the login flow. If a valid session is loaded from storage, it returns immediately. If the token is expired, it attempts to refresh it. If no session exists, it opens the system browser for authentication.
+
+#### `async listModels(forceRefresh?: boolean): Promise<GPTOAuthModel[]>`
+
+Returns the models currently supported by the connected ChatGPT account in the API's preferred order.
+
+#### `async getDefaultModel(forceRefresh?: boolean): Promise<string>`
+
+Returns the account's current preferred model. `sendMessage` and `sendMessageStream` use this automatically when no model is specified.
 
 #### `async sendMessage(promptOrHistory: string | ConversationHistory, options?: SendMessageOptions): Promise<GPTOAuthResponse>`
 

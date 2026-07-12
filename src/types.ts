@@ -27,6 +27,13 @@ export interface SendMessageOptions {
   instructions?: string;
 }
 
+export interface GPTOAuthModel {
+  slug: string;
+  displayName: string;
+  description?: string;
+  priority: number;
+}
+
 // Legacy ChatMessage type (kept for backwards compatibility)
 export interface ChatMessage {
   id: string;
@@ -59,10 +66,23 @@ export interface InputMessage {
 
 export type ConversationHistory = InputMessage[];
 
+// Token usage as reported by the API's `response.completed` event. All fields
+// optional so a provider that omits usage never breaks consumers.
+export interface GPTOAuthUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  input_tokens_details?: Record<string, number>;
+  output_tokens_details?: Record<string, number>;
+}
+
 // API Response Types
 export interface GPTOAuthResponse {
   content: string;
   reasoning?: string;
+  // Present when the API reported token usage on the completed response
+  // (additive; older consumers that ignore it are unaffected).
+  usage?: GPTOAuthUsage;
   fullResponse?: GPTOAuthApiEvent;
 }
 
@@ -75,6 +95,7 @@ export interface GPTOAuthApiEventResponseDone {
   type: "response.done" | "response.completed";
   response: {
     output: GPTOAuthApiOutputItem[];
+    usage?: GPTOAuthUsage;
     message?: {
       content: {
         parts: string[];
